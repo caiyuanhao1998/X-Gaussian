@@ -41,7 +41,7 @@ class Worker:
             except subprocess.TimeoutExpired:self.process.kill()
         self.log.close()
 
-HEADER='''<div class="app-header"><svg class="brand-icon" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M9 7L31 33M31 7L9 33" stroke="currentColor" stroke-width="2.3"/><ellipse cx="20" cy="20" rx="17" ry="7" transform="rotate(-30 20 20)" stroke="currentColor" opacity=".45"/><circle cx="20" cy="20" r="4" fill="currentColor"/></svg><div><h1>X-Gaussian · ECCV 2024</h1><p>Interactive X-ray &amp; CT exploration</p></div></div>'''
+HEADER = (ROOT/'static/header.html').read_text()
 HEAD='''<script>
 function setGradioSlider(label,value){const input=document.querySelector('input[aria-label="range slider for '+label+'"]');if(!input)return;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));}
 function currentSliceImage(){return document.querySelector('#slice-panel img')?.src;}
@@ -51,15 +51,11 @@ window.addEventListener('message',e=>{
  if(e.data?.kind==='xgaussian-ready'&&c&&c.scene===e.data.scene)e.source.postMessage({...c,cameraChanged:true,sliceImage:currentSliceImage()},location.origin);
  if(e.data?.kind==='xgaussian-slice-drag'&&c&&c.scene===e.data.scene&&Number.isFinite(e.data.position))setGradioSlider('Slice position (%)',Math.max(0,Math.min(100,e.data.position)));
 });
-let controlSizeObserver;
-function fitControlPanel(){
- const a=document.querySelector('#top-row'),b=document.querySelector('#bottom-row'),c=document.querySelector('#controls'),first=document.querySelector('#volume-panel'),last=document.querySelector('#mesh-panel'),layout=document.querySelector('#main-layout');if(!a||!b||!c||!first||!last||!layout)return;
- const fit=()=>{if(innerWidth<=760){c.style.removeProperty('height');c.style.removeProperty('max-height');c.style.removeProperty('margin-top');return;}const height=last.getBoundingClientRect().bottom-first.getBoundingClientRect().top;const margin=first.getBoundingClientRect().top-layout.getBoundingClientRect().top;c.style.setProperty('margin-top',margin+'px','important');const value=height+'px';if(c.style.height!==value){c.style.setProperty('height',value,'important');c.style.setProperty('max-height',value,'important');}};
- if(!controlSizeObserver){controlSizeObserver=new ResizeObserver(fit);controlSizeObserver.observe(a);controlSizeObserver.observe(b);window.addEventListener('resize',fit);}fit();
-}
-new MutationObserver(fitControlPanel).observe(document.documentElement,{childList:true,subtree:true});
 let lastSliceImage='';new MutationObserver(()=>{const src=currentSliceImage(),c=window.__xgaussianControls;if(src&&c&&src!==lastSliceImage){lastSliceImage=src;document.querySelector('#volume-frame')?.contentWindow?.postMessage({...c,cameraChanged:false,sliceImage:src},location.origin);}}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src']});
 </script>'''
+# Gradio 5 drops container queries when rewriting custom CSS.
+HEAD += '<link rel="stylesheet" href="/demo-assets/app.css?v=2">'
+HEAD += '<script>' + (ROOT/'static/layout.js').read_text() + '</script>'
 PREVIEW_JS='''(scene,azimuth,elevation,exposure,invert,axis,position,showPlane)=>{
  const frame=document.querySelector('#volume-frame');scene=frame?new URL(frame.src,location.href).searchParams.get('scene'):scene;
  const previous=window.__xgaussianControls;
@@ -93,12 +89,16 @@ def mesh_iframe(scene):
     return f'<iframe class="volume-frame" id="mesh-frame" src="/mesh-viewer/index.html?scene={scene}&v={version}" title="Interactive exported CT mesh"></iframe>'
 
 def scene_info(scene,gaussians):
-    item=CATALOG[scene];grid=' × '.join(map(str,item['geometry']['nVoxel']));extra=' · estimated grid' if item.get('inferred_geometry') else ''
-    return f'<div class="scene-info-line"><span class="scene-name">{html.escape(item["name"])}</span><span class="scene-detail">{gaussians:,} Gaussians · {grid} voxels{extra}</span></div>'
+    item=CATALOG[scene];grid='×'.join(map(str,item['geometry']['nVoxel']));extra=' · estimated grid' if item.get('inferred_geometry') else ''
+    name = html.escape(item['name'], quote=True)
+    return (f'<div class="scene-info-line" title="{name} · {gaussians:,} Gaussians · {grid} voxels{extra}">'
+            f'<strong>{name}</strong><span>{gaussians:,} Gaussians</span><span>{grid}{extra}</span></div>')
 
 def render_meta(result):
     shape=' × '.join(map(str,result['shape']))
-    return f'<div class="render-meta"><span><b>{shape}</b> pixels</span><span><b>{result["compute_ms"]:.1f} ms</b> CUDA</span><span>{result["azimuth"]:.1f}° / {result["elevation"]:.1f}°</span></div>'
+    angles=f'{result["azimuth"]:.1f}° / {result["elevation"]:.1f}°'
+    return (f'<div class="render-meta" title="{shape} pixels · {result["compute_ms"]:.1f} ms CUDA · {angles}">'
+            f'{shape} · {result["compute_ms"]:.1f} ms</div>')
 
 def build_app(worker,mount=True,usage=None):
     def render_projection(scene,azimuth,elevation,exposure,invert):
@@ -107,10 +107,10 @@ def build_app(worker,mount=True,usage=None):
     def render_current(scene,azimuth,elevation,exposure,invert):
         result=(*render_projection(scene,azimuth,elevation,exposure,invert),azimuth,elevation)
         if usage:usage.record()
-        return (*result,header_html())
+        return (*result,header_html() if usage else gr.skip())
     def get_slice(scene,axis,position):
         result=worker.call('slice',scene,axis=AXES[axis],position=position)
-        caption=f'<div class="slice-caption">{axis} · slice {result["index"]+1} / {result["total"]}</div>'
+        caption=f'<div class="slice-caption">Slice {result["index"]+1} / {result["total"]}</div>'
         return result['image'],caption,result['volume']
     def load_scene(scene,axis,position,invert,view_mode):
         item=CATALOG[scene];a,e,x=item['default_azimuth'],item['default_elevation'],item['exposure']
@@ -143,73 +143,82 @@ def build_app(worker,mount=True,usage=None):
             result=worker.call('mesh',scene);MESHES[scene]=result
             frame=mesh_iframe(scene)
             if usage:usage.record()
-            yield gr.update(value='Export Mesh',interactive=True),gr.update(value=result['file'],visible=True),f'{result["vertices"]:,} vertices · {result["faces"]:,} faces',frame,header_html()
+            yield gr.update(value='Export Mesh',interactive=True),gr.update(value=result['file'],visible=True),f'{result["vertices"]:,} vertices · {result["faces"]:,} faces',frame,header_html() if usage else gr.skip()
         except gr.Error as exc:
             gr.Warning(getattr(exc,'message',str(exc)),duration=6)
             yield gr.update(value='Export Mesh',interactive=True),gr.skip(),'Mesh export failed.',gr.skip(),gr.skip()
-    theme=gr.themes.Base(primary_hue='slate',neutral_hue='slate',font=['Arial','Helvetica','sans-serif']).set(
-        body_background_fill='#ffffff',body_background_fill_dark='#ffffff',body_text_color='#171717',body_text_color_dark='#171717',
+    theme=gr.themes.Base(primary_hue='slate',neutral_hue='slate',font=['Inter','system-ui','sans-serif']).set(
+        body_background_fill='#f5f7fb',body_background_fill_dark='#f5f7fb',body_text_color='#1e2b41',body_text_color_dark='#1e2b41',
         block_background_fill='#ffffff',block_background_fill_dark='#ffffff',block_border_color='#dce0e4',block_border_color_dark='#dce0e4',
         input_background_fill='#ffffff',input_background_fill_dark='#ffffff',block_label_background_fill='#ffffff',block_label_background_fill_dark='#ffffff',
         block_label_text_color='#515963',block_label_text_color_dark='#515963')
     default=CATALOG['head']
-    with gr.Blocks(title='X-Gaussian · ECCV 2024',theme=theme,css=(ROOT/'static/assets/app.css').read_text(),head=HEAD,
+    with gr.Blocks(title='X-Gaussian · ECCV 2024',theme=theme,fill_width=True,head=HEAD,
                    js="()=>{document.documentElement.classList.remove('dark');document.body.classList.remove('dark');}") as demo:
         scene=gr.State('head')
         def header_html():
-            return HEADER.rsplit('</div>',1)[0]+usage.badges()+'</div>' if usage else HEADER
-        header=gr.HTML(header_html(),padding=False)
-        if usage:
-            demo.load(header_html,outputs=[header],queue=False,api_name=False)
+            return HEADER.format(usage=usage.badges() if usage else '')
 
-        with gr.Row(equal_height=True,elem_id='scene-selector-row'):
-            with gr.Column(scale=0,min_width=118,elem_id='scene-toolbar'):
-                gr.HTML('<div class="scene-heading">Choose a scene</div>',padding=False)
-                upload=gr.UploadButton('Upload PLY',file_types=['.ply'],type='filepath',file_count='single',elem_id='upload-button')
-            with gr.Column(scale=1,min_width=0,elem_id='scene-strip'):
-                gallery=gr.Gallery(THUMBNAILS,columns=8,rows=1,height=76,allow_preview=False,selected_index=3,object_fit='contain',
+        with gr.Column(elem_id='studio', min_width=0):
+            header=gr.HTML(header_html(),padding=False,elem_id='masthead')
+            if usage:
+                demo.load(header_html,outputs=[header],queue=False,api_name=False,show_progress='hidden')
+
+            with gr.Row(elem_id='scene-selector-row'):
+                with gr.Column(scale=0,min_width=0,elem_id='scene-toolbar'):
+                    gr.HTML('<div class="scene-heading">Scenes</div>',padding=False)
+                    upload=gr.UploadButton('Upload PLY',file_types=['.ply'],type='filepath',file_count='single',elem_id='upload-button')
+                gallery=gr.Gallery(THUMBNAILS,columns=8,rows=1,allow_preview=False,selected_index=3,object_fit='contain',
                     show_label=False,container=False,interactive=False,show_download_button=False,show_fullscreen_button=False,elem_id='scene-gallery')
-        with gr.Row(equal_height=True,elem_id='main-layout'):
 
-            with gr.Column(scale=4,min_width=500,elem_id='workspace'):
-                with gr.Row(equal_height=False,elem_id='top-row'):
-                    with gr.Column(scale=1,min_width=180,elem_id='model-card'):
-                        gr.HTML('<div class="panel-heading">Gaussian Model <span>Point cloud</span></div>',padding=False)
-                        viewport=gr.HTML(iframe('head'),elem_id='volume-panel',padding=False)
-                    with gr.Column(scale=1,min_width=180,elem_id='ct-card'):
-                        gr.HTML('<div class="panel-heading">CT Slice <span>Linked to model</span></div>',padding=False)
-                        slice_image=gr.Image(label='CT slice',show_label=False,type='filepath',interactive=False,elem_id='slice-panel',show_download_button=True,show_fullscreen_button=True)
-                        gr.Markdown('Drag the cyan handle in GS, or adjust Slice position on the right.',elem_classes='helper')
-                with gr.Row(equal_height=False,elem_id='bottom-row'):
-                    with gr.Column(scale=1,min_width=180,elem_id='projection-card'):
-                        gr.HTML('<div class="panel-heading">X-ray Projection <span>CUDA</span></div>',padding=False)
-                        projection=gr.Image(label='Rendered projection',show_label=False,type='filepath',interactive=False,elem_id='projection-panel',show_download_button=True,show_fullscreen_button=True)
-                        stats=gr.HTML('<div class="render-meta">Loading…</div>',padding=False,elem_id='render-meta')
-                    with gr.Column(scale=1,min_width=180,elem_id='mesh-card'):
-                        gr.HTML('<div class="panel-heading">Exported Mesh <span>Interactive</span></div>',padding=False)
-                        mesh_preview=gr.HTML(mesh_iframe('head'),elem_id='mesh-panel',padding=False)
-                        mesh_status=gr.Markdown('',elem_classes='helper',elem_id='mesh-status')
-            with gr.Column(scale=1,min_width=225,elem_id='controls'):
-                info=gr.HTML('<div class="scene-info-line">Loading Gaussian model…</div>',elem_id='scene-info',padding=False)
-                gr.HTML('<div class="control-heading">CT slice</div>',padding=False)
-                axis=gr.Radio(list(AXES),value='Coronal (Y)',show_label=False,label='CT slice plane',elem_id='slice-axis')
-                position=gr.Slider(0,100,value=50,step=.1,label='Slice position (%)')
-                show_plane=gr.Checkbox(value=True,label='Show slice plane')
-                slice_caption=gr.HTML('<div class="slice-caption">Querying CT volume…</div>',padding=False,elem_id='slice-caption')
-                gr.HTML('<div class="control-heading">Projection</div>',padding=False)
-                render_button=gr.Button('Render X-ray projection',variant='primary',elem_id='render-button')
-                gr.HTML('<div class="control-heading">Mesh</div>',padding=False)
-                mesh_button=gr.Button('Export Mesh',elem_id='export-mesh')
-                mesh_download=gr.DownloadButton('Download mesh (.glb)',visible=False,elem_id='download-mesh')
-                with gr.Accordion('View settings',open=False,elem_id='view-settings'):
-                    view_mode=gr.Radio(['Point cloud','X-ray'],value='Point cloud',label='Model view',elem_id='model-view')
-                    azimuth=gr.Slider(0,360,value=default['default_azimuth'],step=.1,label='Azimuth (°)')
-                    elevation=gr.Slider(-80,80,value=default['default_elevation'],step=.1,label='Elevation (°)')
-                    exposure=gr.Slider(.3,25,value=default['exposure'],step=.1,label='Display exposure')
-                    invert=gr.Checkbox(value=False,label='Invert X-ray appearance')
-                with gr.Accordion('Downloads',open=False,elem_id='downloads'):
-                    download=gr.DownloadButton('Projection (.npy)',elem_id='download-projection')
-                    volume_download=gr.DownloadButton('CT volume (.npy)',elem_id='download-volume')
+            gr.HTML('<div role="group" aria-label="View pair">'
+                    '<button type="button" data-pair="ct" aria-pressed="true">Model &amp; CT</button>'
+                    '<button type="button" data-pair="mesh" aria-pressed="false">X-ray &amp; Mesh</button>'
+                    '</div>',padding=False,elem_id='view-switch')
+            image_options = dict(show_label=False,type='filepath',interactive=False,show_download_button=True,
+                                 show_fullscreen_button=True,show_share_button=False)
+            card = dict(min_width=0,elem_classes='view-card')
+            tools = dict(min_width=0,elem_classes='tools')
+            with gr.Row(elem_id='workspace'):
+                with gr.Column(elem_id='model-card',**card):
+                    gr.HTML('<div class="panel-heading"><h2>Gaussian Model</h2><span>Interactive</span></div>',padding=False)
+                    viewport=gr.HTML(iframe('head'),elem_id='volume-panel',padding=False)
+                    with gr.Column(**tools):
+                        view_mode=gr.Radio(['Point cloud','X-ray'],value='Point cloud',show_label=False,label='Model view',elem_id='model-view')
+                        azimuth=gr.Slider(0,360,value=default['default_azimuth'],step=.1,label='Azimuth (°)')
+                        elevation=gr.Slider(-80,80,value=default['default_elevation'],step=.1,label='Elevation (°)')
+                        info=gr.HTML('<div class="scene-info-line">Loading model…</div>',elem_id='scene-info',padding=False)
+
+                with gr.Column(elem_id='ct-card',**card):
+                    gr.HTML('<div class="panel-heading"><h2>CT Slice</h2><span>Linked to model</span></div>',padding=False)
+                    slice_image=gr.Image(label='CT slice',elem_id='slice-panel',**image_options)
+                    with gr.Column(**tools):
+                        axis=gr.Radio(list(AXES),value='Coronal (Y)',show_label=False,label='CT slice plane',elem_id='slice-axis')
+                        position=gr.Slider(0,100,value=50,step=.1,label='Slice position (%)',elem_id='slice-position')
+                        show_plane=gr.Checkbox(value=True,label='Show slice plane',elem_id='show-plane')
+                        with gr.Row(elem_classes='card-foot'):
+                            slice_caption=gr.HTML('<div class="slice-caption">Loading slice…</div>',padding=False,elem_id='slice-caption')
+                            volume_download=gr.DownloadButton('Volume .npy',elem_id='download-volume')
+
+                with gr.Column(elem_id='projection-card',**card):
+                    gr.HTML('<div class="panel-heading"><h2>X-ray Projection</h2><span>CUDA</span></div>',padding=False)
+                    projection=gr.Image(label='Rendered projection',elem_id='projection-panel',**image_options)
+                    with gr.Column(**tools):
+                        render_button=gr.Button('Render X-ray projection',variant='primary',elem_id='render-button')
+                        exposure=gr.Slider(.3,25,value=default['exposure'],step=.1,label='Display exposure',elem_id='exposure')
+                        invert=gr.Checkbox(value=False,label='Invert X-ray appearance',elem_id='invert')
+                        with gr.Row(elem_classes='card-foot'):
+                            stats=gr.HTML('<div class="render-meta">Loading…</div>',padding=False,elem_id='render-meta')
+                            download=gr.DownloadButton('Projection .npy',elem_id='download-projection')
+
+                with gr.Column(elem_id='mesh-card',**card):
+                    gr.HTML('<div class="panel-heading"><h2>Exported Mesh</h2><span>Interactive</span></div>',padding=False)
+                    mesh_preview=gr.HTML(mesh_iframe('head'),elem_id='mesh-panel',padding=False)
+                    with gr.Column(**tools):
+                        mesh_button=gr.Button('Export Mesh',elem_id='export-mesh')
+                        mesh_download=gr.DownloadButton('Download mesh (.glb)',visible=False,elem_id='download-mesh')
+                        gr.HTML('<div class="hint">Drag to rotate · Scroll to zoom</div>',padding=False,elem_id='mesh-hint')
+                        mesh_status=gr.Markdown('',elem_id='mesh-status')
         output=[scene,viewport,azimuth,elevation,exposure,projection,download,stats,slice_image,slice_caption,info,volume_download,mesh_download,mesh_status,mesh_preview]
         preview_inputs=[scene,azimuth,elevation,exposure,invert,axis,position,show_plane]
         for component in [azimuth,elevation,exposure,invert,axis,position,show_plane]:component.input(fn=None,inputs=preview_inputs,outputs=[],js=PREVIEW_JS,queue=False)
