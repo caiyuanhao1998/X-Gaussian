@@ -123,9 +123,9 @@ The coordinate system in circular cone-beam X-ray scanning follows the OpenCV st
 
 ## 1. Environment
 
-Use Linux with a CUDA 11.8 toolkit (`nvcc`). The environment installs Python 3.9,
-PyTorch 2.1.2 and GCC 11 for both 2D projection rendering and 3D CT reconstruction.
-The demo interface uses Python 3.11.
+Use Linux with the CUDA 11.8 toolkit (`nvcc`). Training, rendering, evaluation,
+and the Gradio demo share one `x_gaussian` environment with Python 3.11,
+PyTorch 2.1.2, and GCC 11.
 
 ```shell
 git clone https://github.com/caiyuanhao1998/X-Gaussian.git
@@ -135,8 +135,6 @@ conda activate x_gaussian
 export CUDA_HOME=/usr/local/cuda-11.8
 export PATH="$CUDA_HOME/bin:$PATH"
 bash install.sh
-conda create -n x_gaussian_demo python=3.11 -y
-conda run -n x_gaussian_demo python -m pip install -r demo/requirements.txt
 ```
 
 ## 2. Dataset
@@ -207,7 +205,7 @@ Try our [online demo](https://huggingface.co/spaces/CaiYuanhao/X-Gaussian), or r
 
 [![X-Gaussian interactive demo](fig/gradio_demo.png)](https://huggingface.co/spaces/CaiYuanhao/X-Gaussian)
 
-Launch the demo:
+Launch the demo from the repository root using the environment installed above.
 
 ```shell
 bash demo/run.sh
