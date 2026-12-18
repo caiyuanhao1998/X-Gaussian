@@ -46,14 +46,20 @@ def main():
     cam=data.train[0]
     projection=render(cam,pc)['render']
     expected=rho*math.sqrt(2*math.pi)*.18
-    assert abs(projection[0,256,256].item()/expected-1)<.002
+    height, width = projection.shape[-2:]
+    cy, cx = height // 2, width // 2
+    assert abs(projection[0, cy, cx].item() / expected - 1) < .002
     print('PASS analytic central-ray Gaussian integral',flush=True)
     # Scalar gradients flow through BOTH original X feature blocks and opacity.
     pc._xyz.data[0]=torch.tensor([.03,-.02,.01],device='cuda')
     pc._scaling.data[0]=torch.tensor([.14,.18,.22],device='cuda').log()
     pc._rotation.data[0]=torch.tensor([1.,.1,.2,-.05],device='cuda')
     voxel_weights=torch.rand(17,17,17,device='cuda')/100
-    image_weights=torch.zeros_like(projection);image_weights[:,240:270,245:275]=torch.rand(1,30,30,device='cuda')/100
+    image_weights = torch.zeros_like(projection)
+    # Keep the original 512 x 512 test window's offset from the detector center.
+    y0, x0 = max(0, cy - 16), max(0, cx - 11)
+    window = image_weights[:, y0:y0 + 30, x0:x0 + 30]
+    window[:] = torch.rand_like(window) / 100
     for name,objective in [
         ('voxel',lambda:(query(pc,[0,0,0],[17]*3,[1.2]*3)['vol']*voxel_weights).sum()),
         ('projection',lambda:(render(cam,pc)['render']*image_weights).sum())]:
